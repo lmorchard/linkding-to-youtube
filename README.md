@@ -194,3 +194,40 @@ days, and Published requires Google verification for the sensitive
 - Set `ENABLE_YOUTUBE_WATCHLATER=true` on the host once the secrets are in place.
 - Decide whether retired videos deserve an occasional sweep beyond the ntfy
   alert — the tag is discoverable but nothing lists it on a schedule.
+
+## Deployed
+
+Live on `myriad-docker` as a `linkding-companion` job. First real run drained
+the whole queue:
+
+```
+queued: 15 bookmark(s) tagged #watch-later and unread
+ALREADY IN PLAYLIST 7OmmY-Xy1J8: clearing queue flag     (x5)
+ADDED Vs3sHKurgzg ... x2qbWFKDAH4                        (x10)
+--- added=10 already_present=5 failed=0 skipped=0 ---
+```
+
+Afterwards: `unread=0`, `failed=0`.
+
+Two bugs were found only by running it for real, and both are worth knowing
+about because the tests and CI were green throughout:
+
+**The image was missing `notify.py`.** The Dockerfile `COPY` predated it, so the
+container raised `ModuleNotFoundError` on import. CI passes because its test job
+runs against the checkout, not the image. Smoke-test the built image:
+
+```
+docker run --rm --entrypoint sh <image> -c 'cd /app && python3 -c "import linkding,notify,sync,youtube_api"'
+```
+
+**A stale access token was trusted from disk.** `token()` read `access_token`
+from the mounted token.json, but the mount is read-only, so a refreshed token
+can never be written back — the same stale value was reused every run, and one
+hour after auth every call 401'd. Worse, 401 fell through the generic error path
+and consumed a per-video retry slot, so fifteen items each logged
+`attempt 1/3, will retry` while `added=0 ... failed=0` looked like a quiet run.
+`token()` now always refreshes, and 401 raises `AuthError`, which aborts the run
+rather than counting an attempt.
+
+The general lesson: a green CI build says nothing about whether the container
+works. Run the job once against real services before believing it.
