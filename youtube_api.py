@@ -53,6 +53,16 @@ class TransientError(YouTubeError):
     """Worth another attempt later (5xx, quota, rate limit)."""
 
 
+class AuthError(YouTubeError):
+    """Credentials rejected (401).
+
+    Distinct from TransientError because retrying will not help and, more
+    importantly, this must not consume a per-video retry slot: one bad grant
+    would otherwise burn an attempt for every item in the queue and retire all
+    of them as failed.
+    """
+
+
 class TokenExpired(RuntimeError):
     """The refresh grant is gone: consent must be redone.
 
@@ -88,9 +98,19 @@ class Client:
         raise RuntimeError(f"{self.client_secret_path}: no client section found")
 
     def _save_token(self, tok: dict) -> None:
-        fd = os.open(self.token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            json.dump(tok, fh, indent=2)
+        """Persist a refreshed access token, if the mount allows it.
+
+        The production mount is read-only on purpose, so this normally cannot
+        write and must not care: the in-memory token is what the run uses, and
+        the refresh grant is the durable credential. A read-only failure here
+        is expected, not an error.
+        """
+        try:
+            fd = os.open(self.token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                json.dump(tok, fh, indent=2)
+        except OSError:
+            pass
 
     def _refresh(self) -> str:
         tok = self._load(self.token_path)
@@ -135,17 +155,29 @@ class Client:
         self._token = fresh["access_token"]
         return self._token
 
+    # Why this is not "try the cached token, else refresh":
+    #
+    # The secrets mount is read-only, so a refreshed token can never be written
+    # back. A run that trusted the cached access_token would use the same value
+    # on every invocation, and once it goes stale (an hour after auth) every
+    # call 401s forever -- the job looks healthy, reports attempts, and never
+    # adds a video.
+    #
+    # Always refresh instead. The refresh grant is the durable credential; the
+    # cached access_token is only useful to something that can rewrite the file,
+    # which this deliberately cannot.
     def token(self) -> str:
         if self._token:
             return self._token
-        # Prefer a cached access_token, but they live an hour, so a run that
-        # starts cold will usually refresh.
-        try:
-            cached = self._load(self.token_path).get("access_token")
-        except (OSError, json.JSONDecodeError):
-            cached = None
-        self._token = cached or self._refresh()
-        return self._token
+        return self._refresh()
+
+    def invalidate(self) -> None:
+        """Drop the in-memory access token so the next call refreshes.
+
+        Called on 401: the token can expire mid-run on a long pass, and
+        replaying it would fail every remaining item.
+        """
+        self._token = None
 
     # -- api ----------------------------------------------------------------
 
@@ -171,10 +203,18 @@ class Client:
             reason = errors[0].get("reason") or err.get("status") or "unknown"
             message = err.get("message") or raw[:300]
 
-            # 401 means the cached access token went stale mid-run; drop it so
-            # the next attempt refreshes rather than replaying a dead token.
+            # 401 means the access token went stale. Drop it so the next call
+            # refreshes rather than replaying a dead token, and mark this as a
+            # credential problem rather than a per-video fault -- otherwise a
+            # bad grant burns a retry slot for every item in the queue.
             if exc.code == 401:
-                self._token = None
+                self.invalidate()
+                raise AuthError(
+                    f"{method} {path} -> HTTP 401 (credentials rejected)",
+                    401,
+                    "authError",
+                    False,
+                ) from None
 
             permanent = reason in PERMANENT_REASONS
             transient = exc.code >= 500 or reason in {

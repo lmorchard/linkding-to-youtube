@@ -119,7 +119,9 @@ def main() -> int:
 
         try:
             existing = yt.playlist_item_ids(vid)
-        except youtube_api.TokenExpired:
+        except (youtube_api.TokenExpired, youtube_api.AuthError):
+            # Credential trouble is not this video's fault. Abort the run so a
+            # bad grant cannot consume a retry slot for every queued item.
             raise
         except youtube_api.YouTubeError as exc:
             print(f"ERROR checking {vid}: {exc}", file=sys.stderr)
@@ -149,7 +151,7 @@ def main() -> int:
 
         try:
             yt.add_video(vid)
-        except youtube_api.TokenExpired:
+        except (youtube_api.TokenExpired, youtube_api.AuthError):
             raise
         except youtube_api.YouTubeError as exc:
             if exc.permanent:
@@ -197,13 +199,13 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except youtube_api.TokenExpired as exc:
-        # Distinct, loud, and actionable. This is the one failure that no
-        # amount of retrying fixes: the OAuth grant is gone.
+    except (youtube_api.TokenExpired, youtube_api.AuthError) as exc:
+        # Distinct, loud, and actionable. Credential failures are the one class
+        # that no amount of retrying fixes.
         print(f"FATAL: {exc}", file=sys.stderr)
         print(
-            "Re-auth: run tmp/yt-playlist/auth.py against the client secret and "
-            "paste the resulting token.json into the mounted secrets directory.",
+            "Re-auth: run the auth helper against the client secret and copy "
+            "the resulting token.json into the mounted secrets directory.",
             file=sys.stderr,
         )
         # Announce it. Fail-open: a broken notifier must not mask the auth
