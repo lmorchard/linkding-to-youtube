@@ -231,3 +231,50 @@ rather than counting an attempt.
 
 The general lesson: a green CI build says nothing about whether the container
 works. Run the job once against real services before believing it.
+
+## Alerting is wired and verified
+
+The stack `.env` on the host carries:
+
+```
+NTFY_SERVER_URL=https://ntfy.lmorchard.com
+NTFY_TOPIC=lmorchard-decafclaw
+NTFY_ACCESS_TOKEN=<dedicated token, label linkding-to-youtube>
+```
+
+A **dedicated token** rather than the agent's, so revoking this job cannot break
+the agent's notifications, and vice versa. Minted on synobian:
+
+```
+docker exec <ntfy> ntfy token add --label linkding-to-youtube lmorchard
+```
+
+The ACL that makes it work: the `lmorchard` ntfy user has read+write on
+`lmorchard-%`, which covers `lmorchard-decafclaw`. The topic requires auth
+(`NTFY_AUTH_DEFAULT_ACCESS=deny-all`), so an unauthenticated publish is refused
+with 403 — verified, not assumed.
+
+End-to-end delivery checked from *inside the published image*, not just locally:
+
+```
+docker run --rm -e NTFY_SERVER_URL=… -e NTFY_TOPIC=… -e NTFY_ACCESS_TOKEN=… \
+  --entrypoint python3 ghcr.io/lmorchard/linkding-to-youtube:latest \
+  -c "import notify; print('alert sent:', notify.notify_reauth_needed('probe'))"
+-> alert sent: True
+
+  notify_videos_retired(['dQw4w9WgXcQ','aaaaaaaaaaa'])  -> True
+  notify_videos_retired([])                             -> True (quiet)
+```
+
+The orchestrator does **not** need these variables. It shells out to
+`docker compose run`, and compose resolves the job service's `environment:`
+block from `.env` itself. Confirmed by inspecting the running job container:
+
+```
+TOPIC=lmorchard-decafclaw
+SERVER=https://ntfy.lmorchard.com
+TOKEN_SET=yes
+```
+
+One consequence worth knowing: with an empty queue the job exits before touching
+credentials at all, so an empty queue produces no API calls and no alerts.
