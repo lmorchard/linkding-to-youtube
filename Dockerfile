@@ -1,7 +1,7 @@
 FROM python:3.12-alpine
 
 WORKDIR /app
-COPY linkding.py youtube_api.py sync.py ./
+COPY linkding.py youtube_api.py notify.py sync.py ./
 
 RUN mkdir -p /data /secrets
 
