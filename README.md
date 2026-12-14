@@ -96,7 +96,21 @@ The queue was byte-for-byte unchanged afterwards (15 queued, 0 tagged failed).
 The run stops after reading the queue and before writing anything, so a dead
 token cannot retire good videos.
 
-Set these to get a push instead of only a log line:
+There is a second alert for the other silent failure: **videos given up on**.
+`watch-later/failed` is otherwise invisible — the unread flag is cleared, so
+nothing in the queue surfaces it and no other step reads that tag. When any
+video retires in a run, one ntfy message lists them (up to 10, then a count).
+A healthy run stays silent:
+
+```
+SKIP (not a video URL, tagging watch-later/failed): https://example.com/x
+notify: retired alert not sent        # ntfy unconfigured; still exits 0
+```
+
+Note that withdrawal is non-fatal: the run did its real work, so a failed
+notification must not turn it into a failure.
+
+Set these to get pushes:
 
 | Variable | Purpose |
 |---|---|
@@ -104,9 +118,9 @@ Set these to get a push instead of only a log line:
 | `NTFY_TOPIC` | topic with the `#failure-notifications` subscriber |
 | `NTFY_ACCESS_TOKEN` | bearer token |
 
-With any of the three unset the job behaves exactly as before: exit 3, loud
-stderr, no push. Alerting is an improvement, not a dependency. The notifier
-fails open on every path (unconfigured, partially configured, host
+With any of the three unset the job behaves exactly as before: exit 3 on a dead
+grant, loud stderr, no push. Alerting is an improvement, not a dependency. The
+notifier fails open on every path (unconfigured, partially configured, host
 unreachable), so it can never turn one failure into two.
 
 Priority is **4** (high), not 5 (urgent): a stalled convenience queue should
@@ -129,11 +143,54 @@ stripping, non-video rejection) and state-file resilience. Deliberately
 network-free: the API behaviour was verified by hand, and a test needing a live
 token would rot.
 
+## Unattended operation
+
+The job is designed to run hourly with nobody watching. What that requires and
+what breaks in practice:
+
+**Credential placement.** Both files go in the secrets directory, mode 600:
+
+```
+secrets/youtube/client_secret.json
+secrets/youtube/token.json
+```
+
+`token.json` must contain a `refresh_token`; the access token is refreshed in
+memory each run and never written back. The mount is read-only (`:ro`) for that
+reason — a compromised job cannot rewrite its own credential.
+
+**What needs a human, and how you find out.** Two things only:
+
+| Situation | Signal |
+|---|---|
+| OAuth grant expired (weekly, while the client is in Testing) | exit 3 + ntfy "re-auth needed" |
+| Videos retired to `watch-later/failed` | ntfy "N video(s) given up on" |
+
+Everything else is self-healing: transient API errors retry against the 3-attempt
+ceiling, a video already in the playlist clears its flag rather than
+double-inserting, and a corrupt state file is rebuilt rather than blocking the
+queue.
+
+**Re-auth procedure.** Roughly weekly until the OAuth client can be moved to an
+Internal (Workspace) user type, which is the only configuration where consumer
+refresh tokens do not expire:
+
+1. Run the auth helper against `client_secret.json`.
+2. Complete consent in a signed-in browser; the redirect to `localhost` will
+   fail, which is expected.
+3. Drop the resulting `token.json` into the secrets directory, mode 600.
+4. Next hourly tick resumes. Nothing in Linkding needs touching — the queue was
+   never modified while the grant was dead.
+
+**Why not a longer-lived grant.** Playlist items belong to a person, so this
+needs a user OAuth grant rather than a service account, and a service-account
+key (which does not expire) cannot write to a user's playlist. A consumer Google
+account can only use External user type: Testing expires refresh tokens after 7
+days, and Published requires Google verification for the sensitive
+`youtube.force-ssl` scope.
+
 ## Remaining work
 
-- Publish the image so `linkding-companion` can pull it, and set
-  `ENABLE_YOUTUBE_WATCHLATER=true` on the host.
-- Put `client_secret.json` and `token.json` in the secrets directory, mode 600,
-  owned by the user the job runs as.
-- Decide whether `watch-later/failed` gets a review step, so given-up items can
-  be retried or dismissed deliberately rather than accumulating unseen.
+- Set `ENABLE_YOUTUBE_WATCHLATER=true` on the host once the secrets are in place.
+- Decide whether retired videos deserve an occasional sweep beyond the ntfy
+  alert — the tag is discoverable but nothing lists it on a schedule.

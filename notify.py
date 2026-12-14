@@ -86,13 +86,7 @@ def publish(channel: dict, title: str, message: str, timeout: float = 10.0) -> b
     return True
 
 
-def notify_reauth_needed(detail: str = "") -> bool:
-    """Announce that the YouTube refresh token is dead.
-
-    Returns False when unconfigured or undeliverable. The caller must not treat
-    that as success: the job still exits 3 so the orchestrator's own failure
-    accounting sees it.
-    """
+def _channel_or_warn() -> dict | None:
     channel = _channel()
     if channel is None:
         print(
@@ -100,6 +94,18 @@ def notify_reauth_needed(detail: str = "") -> bool:
             "skipping alert",
             file=sys.stderr,
         )
+    return channel
+
+
+def notify_reauth_needed(detail: str = "") -> bool:
+    """Announce that the YouTube refresh token is dead.
+
+    Returns False when unconfigured or undeliverable. The caller must not treat
+    that as success: the job still exits 3 so the orchestrator's own failure
+    accounting sees it.
+    """
+    channel = _channel_or_warn()
+    if channel is None:
         return False
 
     title = "feedspool watch-later: re-auth needed"
@@ -112,4 +118,34 @@ def notify_reauth_needed(detail: str = "") -> bool:
     )
     if detail:
         body += f"\n\nDetail: {detail}"
+    return publish(channel, title, body)
+
+
+def notify_videos_retired(retired: list[str]) -> bool:
+    """Announce videos that were given up on this run.
+
+    Without this, `watch-later/failed` accumulates in silence: the unread flag
+    is cleared, so nothing in the queue surfaces it, and no other step reads
+    that tag. A video can be retired for a genuinely transient reason that
+    outlasted three attempts, and nobody would know it never arrived.
+
+    Only fires when something actually retired, so a healthy hourly run stays
+    quiet.
+    """
+    if not retired:
+        return True  # nothing to say; not a failure
+    channel = _channel_or_warn()
+    if channel is None:
+        return False
+
+    count = len(retired)
+    title = f"feedspool watch-later: {count} video(s) given up on"
+    shown = "\n".join(f"- https://www.youtube.com/watch?v={vid}" for vid in retired[:10])
+    more = "" if count <= 10 else f"\n…and {count - 10} more"
+    body = (
+        f"{count} video(s) failed to enqueue after the retry ceiling and were "
+        f"tagged watch-later/failed:\n\n{shown}{more}\n\n"
+        "They are out of the queue but still in Linkding. Remove the tag to "
+        "retry them."
+    )
     return publish(channel, title, body)

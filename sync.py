@@ -95,6 +95,9 @@ def main() -> int:
 
     state = load_state()
     added = done_already = failed = skipped = 0
+    # Videos retired this run, for the "given up on" alert. Collected rather
+    # than alerted per-item so a bad batch produces one message, not twenty.
+    retired: list[str] = []
 
     for bookmark in queued[:MAX_PER_RUN]:
         url = bookmark.get("url", "")
@@ -109,6 +112,7 @@ def main() -> int:
             print(f"SKIP (not a video URL, tagging {FAILED_TAG}): {url}")
             if not DRY_RUN:
                 client.give_up(bookmark, TAG, FAILED_TAG)
+            retired.append(url)
             state.pop(key, None)
             skipped += 1
             continue
@@ -125,6 +129,7 @@ def main() -> int:
                 print(f"  giving up on {vid} after {attempts} attempts")
                 if not DRY_RUN:
                     client.give_up(bookmark, TAG, FAILED_TAG)
+                retired.append(vid)
                 state.pop(key, None)
                 failed += 1
             else:
@@ -151,6 +156,7 @@ def main() -> int:
                 print(f"PERMANENT FAILURE {vid} ({exc.reason}): retiring")
                 if not DRY_RUN:
                     client.give_up(bookmark, TAG, FAILED_TAG)
+                retired.append(vid)
                 state.pop(key, None)
                 failed += 1
                 continue
@@ -161,6 +167,7 @@ def main() -> int:
                 print(f"  giving up on {vid} after {attempts} attempts")
                 if not DRY_RUN:
                     client.give_up(bookmark, TAG, FAILED_TAG)
+                retired.append(vid)
                 state.pop(key, None)
                 failed += 1
             continue
@@ -177,6 +184,13 @@ def main() -> int:
         f"--- added={added} already_present={done_already} "
         f"failed={failed} skipped={skipped} remaining={max(0, len(queued) - MAX_PER_RUN)} ---"
     )
+
+    # One alert for the whole batch. Fire-and-forget: a notification that cannot
+    # be delivered must not fail a run whose real work succeeded.
+    if retired:
+        notified = notify.notify_videos_retired(retired)
+        print(f"notify: retired alert {'sent' if notified else 'not sent'}", file=sys.stderr)
+
     return 0
 
 
