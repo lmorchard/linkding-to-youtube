@@ -56,6 +56,7 @@ Two Linkding behaviours this relies on, both verified:
 | `WATCHLATER_MAX_PER_RUN` | `25` | safety cap per tick |
 | `WATCHLATER_STATE_FILE` | `/data/watchlater-state.json` | attempt counters |
 | `WATCHLATER_DRY_RUN` | `false` | log actions without writing |
+| `WATCHLATER_REAUTH_ALERT_INTERVAL_HOURS` | `24` | minimum hours between dead-grant alerts (`0` = every run) |
 
 ## The OAuth caveat, and it matters
 
@@ -95,6 +96,23 @@ exit code: 3
 The queue was byte-for-byte unchanged afterwards (15 queued, 0 tagged failed).
 The run stops after reading the queue and before writing anything, so a dead
 token cannot retire good videos.
+
+**The alert is throttled to once per 24 hours per outage streak.** A dead grant
+fails every hourly tick, so an un-throttled alert is 24 identical pushes a day
+until somebody re-auths — which trains you to ignore the one alert that matters.
+The throttle record lives in the job's state file, so it survives the throwaway
+container, and a successful run clears it so the *next* breakage alerts
+immediately rather than waiting out a stale window.
+
+The exit code is unaffected: it stays **3** on every failing run, throttled or
+not. Only the message is rate-limited, so the orchestrator's failure accounting
+and any exit-code monitoring still see every attempt. Suppressed ticks log:
+
+```
+notify: re-auth alert suppressed (already sent within 24h)
+```
+
+Set `WATCHLATER_REAUTH_ALERT_INTERVAL_HOURS=0` to alert every run.
 
 There is a second alert for the other silent failure: **videos given up on**.
 `watch-later/failed` is otherwise invisible — the unread flag is cleared, so
@@ -191,9 +209,13 @@ days, and Published requires Google verification for the sensitive
 
 ## Remaining work
 
-- Set `ENABLE_YOUTUBE_WATCHLATER=true` on the host once the secrets are in place.
 - Decide whether retired videos deserve an occasional sweep beyond the ntfy
   alert — the tag is discoverable but nothing lists it on a schedule.
+- Publishing the OAuth client is **not** a path: it needs Google verification
+  for the sensitive `youtube.force-ssl` scope, which this project will not go
+  through. So the weekly re-auth is permanent, and the throttle above is the
+  mitigation. An Internal user type would fix it, but that needs a Workspace
+  domain this account does not have.
 
 ## Deployed
 
