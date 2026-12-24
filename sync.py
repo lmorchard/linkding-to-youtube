@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+import time
 
 import linkding
 import notify
@@ -31,6 +32,18 @@ RETRY_CEILING = int(os.environ.get("WATCHLATER_RETRY_CEILING", "3"))
 MAX_PER_RUN = int(os.environ.get("WATCHLATER_MAX_PER_RUN", "25"))
 STATE_FILE = os.environ.get("WATCHLATER_STATE_FILE", "/data/watchlater-state.json")
 DRY_RUN = os.environ.get("WATCHLATER_DRY_RUN", "false").lower() == "true"
+
+# The re-auth alert is a chore reminder, not a per-run event. With a dead grant
+# the job fails every hourly tick, so an un-throttled alert is 24 identical
+# pushes a day until somebody acts — which trains you to ignore the one alert
+# that matters. Alert once when a streak begins, then stay quiet until a real
+# credential works. Set to "0" to alert every run.
+REAUTH_ALERT_INTERVAL_HOURS = float(
+    os.environ.get("WATCHLATER_REAUTH_ALERT_INTERVAL_HOURS", "24")
+)
+# Key for the throttle record inside the state file. The distinct prefix keeps
+# it from colliding with a video id, which is what every other key is.
+_ALERT_KEY = "__reauth_alert_at"
 
 # watch?v=ID, youtu.be/ID, /embed/ID, /shorts/ID, /live/ID — the same set the
 # feedspool template treats as a video. Query strings are dropped so a
@@ -78,6 +91,45 @@ def save_state(state: dict) -> None:
     except OSError as exc:
         # Losing the counter is survivable; failing the run is not.
         print(f"WARN: could not persist state to {STATE_FILE}: {exc}", file=sys.stderr)
+
+
+def should_alert_reauth(state: dict, now: float | None = None) -> bool:
+    """True when a dead-grant alert is due, given the throttle interval.
+
+    Zero interval means "alert every run", which is the pre-throttle behaviour
+    and is still reachable for debugging.
+    """
+    if REAUTH_ALERT_INTERVAL_HOURS <= 0:
+        return True
+    last = state.get(_ALERT_KEY)
+    if not isinstance(last, (int, float)):
+        return True
+    now = time.time() if now is None else now
+    return (now - last) >= REAUTH_ALERT_INTERVAL_HOURS * 3600
+
+
+def record_reauth_alert(state: dict, now: float | None = None) -> None:
+    """Stamp the throttle record and persist it.
+
+    Written immediately rather than at the end of the run: the dead-grant path
+    exits before normal bookkeeping, so a deferral would never persist and every
+    tick would alert again.
+    """
+    state[_ALERT_KEY] = time.time() if now is None else now
+    save_state(state)
+
+
+def clear_reauth_alert(state: dict) -> bool:
+    """Drop the throttle record so the next dead grant alerts at once.
+
+    Returns True when something was actually removed, so the caller only pays
+    for a write when a streak genuinely ended.
+    """
+    if _ALERT_KEY not in state:
+        return False
+    state.pop(_ALERT_KEY, None)
+    save_state(state)
+    return True
 
 
 def main() -> int:
@@ -182,6 +234,11 @@ def main() -> int:
 
     save_state(state)
 
+    # Reaching here means the credential worked for this run. Drop the re-auth
+    # throttle record so a future dead grant alerts immediately rather than
+    # waiting out a stale window.
+    clear_reauth_alert(state)
+
     print(
         f"--- added={added} already_present={done_already} "
         f"failed={failed} skipped={skipped} remaining={max(0, len(queued) - MAX_PER_RUN)} ---"
@@ -208,8 +265,29 @@ if __name__ == "__main__":
             "the resulting token.json into the mounted secrets directory.",
             file=sys.stderr,
         )
-        # Announce it. Fail-open: a broken notifier must not mask the auth
-        # failure, and the exit code below carries the real signal either way.
-        notified = notify.notify_reauth_needed(str(exc))
-        print(f"notify: alert {'sent' if notified else 'not sent'}", file=sys.stderr)
+        # Announce it, but only once per streak. This path runs on every hourly
+        # tick while the grant stays dead, so an un-throttled alert would arrive
+        # 24 times a day and teach you to ignore it. The exit code stays 3
+        # either way: throttling the message must not hide the failure from the
+        # orchestrator's accounting.
+        try:
+            state = load_state()
+            due = should_alert_reauth(state)
+        except Exception as exc:  # noqa: BLE001 - throttle must never block the exit
+            print(f"WARN: re-auth throttle unavailable: {exc}", file=sys.stderr)
+            due = True
+
+        if due:
+            notified = notify.notify_reauth_needed(str(exc))
+            print(f"notify: alert {'sent' if notified else 'not sent'}", file=sys.stderr)
+            try:
+                record_reauth_alert(state)
+            except Exception as exc2:  # noqa: BLE001 - see above
+                print(f"WARN: could not record alert time: {exc2}", file=sys.stderr)
+        else:
+            print(
+                "notify: re-auth alert suppressed (already sent within "
+                f"{REAUTH_ALERT_INTERVAL_HOURS:g}h)",
+                file=sys.stderr,
+            )
         sys.exit(3)

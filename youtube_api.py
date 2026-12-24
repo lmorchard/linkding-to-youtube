@@ -142,7 +142,10 @@ class Client:
             if "invalid_grant" in detail:
                 raise TokenExpired(
                     "refresh token rejected (invalid_grant). The OAuth client is "
-                    "likely still in Testing mode; re-run auth and publish the app."
+                    "in Testing mode, where refresh tokens expire after 7 days; "
+                    "re-run auth and replace token.json. Publishing the app is "
+                    "not an option here: it needs Google verification for the "
+                    "sensitive youtube.force-ssl scope."
                 ) from None
             raise YouTubeError(
                 f"token refresh failed: HTTP {exc.code} {detail}",
