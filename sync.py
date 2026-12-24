@@ -261,8 +261,9 @@ if __name__ == "__main__":
         # that no amount of retrying fixes.
         print(f"FATAL: {exc}", file=sys.stderr)
         print(
-            "Re-auth: run the auth helper against the client secret and copy "
-            "the resulting token.json into the mounted secrets directory.",
+            "Re-auth: run `python3 auth.py --client-secret <client_secret.json> "
+            "--out <token.json>` (this repo), open the consent URL it prints, "
+            "then paste the failed localhost redirect back at the prompt.",
             file=sys.stderr,
         )
         # Announce it, but only once per streak. This path runs on every hourly
