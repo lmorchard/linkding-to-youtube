@@ -78,8 +78,8 @@ exit 3
 ```
 
 The run exits **3** rather than marking the queue failed, precisely so a dead
-grant does not retire 25 good videos. On seeing it, re-run the auth helper and
-drop the new `token.json` into the secrets mount.
+grant does not retire 25 good videos. On seeing it, re-run `auth.py` (see
+Re-auth procedure) and replace the new `token.json` in the secrets mount.
 
 ## Alerting on the re-auth chore
 
@@ -193,10 +193,19 @@ queue.
 Internal (Workspace) user type, which is the only configuration where consumer
 refresh tokens do not expire:
 
-1. Run the auth helper against `client_secret.json`.
+1. Run the auth helper (`auth.py`) against `client_secret.json`:
+
+   ```
+   python3 auth.py --client-secret secrets/youtube/client_secret.json \
+                   --out secrets/youtube/token.json
+   ```
+
+   It prints a consent URL and waits for the code. No browser is needed on the
+   host itself — open the URL anywhere.
 2. Complete consent in a signed-in browser; the redirect to `localhost` will
-   fail, which is expected.
-3. Drop the resulting `token.json` into the secrets directory, mode 600.
+   fail, which is expected. Paste the failed URL (or just the `code=` value)
+   back at the prompt.
+3. The helper writes `token.json` at mode 600 itself. Nothing to chmod by hand.
 4. Next hourly tick resumes. Nothing in Linkding needs touching — the queue was
    never modified while the grant was dead.
 
